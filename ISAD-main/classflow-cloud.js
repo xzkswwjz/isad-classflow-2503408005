@@ -3,6 +3,17 @@
    依赖：vendor/workbuddy-cloud-sdk.global.js（本地内置，CDN 兜底）
    说明：云端 SDK 不提供实时订阅，采用 2 秒轮询实现秒级同步。
    身份：课堂号 + 昵称；教师需口令，仅用于 UI 角色区分。
+   -----------------------------------------------------------
+   本次优化（期末上机 · A4 配套）：
+     新增 fetchQuestionKey(questionId)
+       —— 背景：v1.0 的 publishQuestion() 会写入 answer_index，
+          但 fetchQuestions() 的 select 字段里没有它，
+          任何统计都无法拿到"正确答案"，正确率无从计算。
+       —— 做法：单独开一个只取 {id, answer_index} 的查询，
+          只由教师端"答题统计"调用，不进入学生端的题目轮询流，
+          避免把答案随题目一起发给学生。
+       —— 残余风险：仍是前端发起、前端判角色，不构成真正的鉴权
+          （见 04-详细设计 的威胁模型）。
    =========================================================== */
 (function(){
   "use strict";
@@ -151,6 +162,24 @@
     }).then(unwrap);
   }
 
+  /**
+   * 教师端专用：取某一道题的正确答案
+   * 刻意与 fetchQuestions() 分开——学生端的题目轮询流里不应出现答案。
+   * @param  {Number|String} questionId 题目 id
+   * @return {Promise<{id:Number, answer_index:Number}|null>} 取不到返回 null
+   */
+  function fetchQuestionKey(questionId){
+    var qid = parseInt(questionId, 10);
+    if(!qid) return Promise.reject(new Error("题目编号无效"));
+    return ensureClient().then(function(c){
+      return c.database.from("cf_questions")
+        .select("id, answer_index")
+        .eq("room", roomOf())
+        .eq("id", qid)
+        .limit(1);
+    }).then(unwrap).then(function(rows){ return (rows && rows[0]) || null; });
+  }
+
   /* ---------------- 答卷 ---------------- */
   function submitAnswer(questionId, choice){
     if(!state.identity) return Promise.reject(new Error("请先进入课堂"));
@@ -200,6 +229,7 @@
     hideDanmaku: hideDanmaku,
     publishQuestion: publishQuestion,
     fetchQuestions: fetchQuestions,
+    fetchQuestionKey: fetchQuestionKey,   /* 新增：教师端取正确答案 */
     withdrawQuestion: withdrawQuestion,
     submitAnswer: submitAnswer,
     fetchAnswers: fetchAnswers,
