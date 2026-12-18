@@ -14,6 +14,10 @@
         · 正确率（读取题目 answer_index）
         · 导出 CSV（UTF-8 BOM，Excel 可直接打开）
         · 无作答时显示空状态，不再报错
+     A5 公平考核增强（加分项）
+        · 可复现随机点名：seed = 课堂号|日期，按种子洗牌，轮内不重复
+        · 防重复作答：同一题提交后锁定并提示（本地记录）
+        · 学情提示：按正确率与错选分布自动给出讲评建议
    =========================================================== */
 (function(){
   "use strict";
@@ -36,6 +40,7 @@
     "第 1—9 章实验共用同一项目主线",
     "记得保存学习进度与练习证据"
   ];
+  var ANSWERED_KEY = "isad_classflow_answered_v1";
 
   /* ---- A1：导入校验常量 ---- */
   var SID_RE = /^\d{8,12}$/;          /* 学号：8–12 位纯数字 */
@@ -62,6 +67,8 @@
     preview: null,
     previewResult: null,
     lastStats: null,
+    pickRound: 0,
+    answered: null,
     live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, dmList:[]}
   };
 
@@ -352,7 +359,17 @@
       ".cf-stat-bar i{display:block;height:100%;background:#4a90d9;border-radius:999px}",
       ".cf-stat-correct .cf-stat-bar i{background:#2fa36b}",
       ".cf-stat-num{width:118px;text-align:right;color:#4b5563;font-variant-numeric:tabular-nums}",
-      ".cf-ansline{margin:8px 0 2px;font-size:13px;color:#374151}"
+      ".cf-ansline{margin:8px 0 2px;font-size:13px;color:#374151}",
+      /* A5：学情提示、点名结果、禁用态 */
+      ".cf-insight{margin:10px 0;padding:8px 10px;border-left:3px solid #4a90d9;background:#f3f8fd;border-radius:6px;font-size:13px}",
+      ".cf-insight ul{margin:4px 0 0 18px;padding:0}",
+      ".cf-insight li{margin:2px 0;line-height:1.6}",
+      ".cf-pick-name{font-size:28px;font-weight:700;text-align:center;margin:14px 0 4px}",
+      ".cf-q-opt[disabled]{opacity:.55;cursor:not-allowed}",
+      ".cf-answered-tip{color:#a35a00}",
+      /* 无障碍：键盘焦点可见、移动端触控目标 ≥ 40px */
+      ".cf-dock button:focus-visible,.cf-modal button:focus-visible,.cf-modal input:focus-visible,.cf-modal select:focus-visible,.cf-modal textarea:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}",
+      "@media (max-width:480px){.cf-tool,.cf-toggle{min-width:40px;min-height:40px}.cf-btn{min-height:40px}.cf-modal-card{max-width:100%}}"
     ].join("\n");
     document.head.appendChild(st);
   }
@@ -722,6 +739,8 @@
       else if(a === "reload") loadFromRepo(false).catch(function(){});
       else if(a === "rebind") saveToRepo(true);  /* 本地目录备用路径 */
       else if(a === "exportCsv") exportStatsCsv();  /* A4：答题统计导出 */
+      else if(a === "pick") randomPick();             /* A5：可复现随机点名 */
+      else if(a === "exportPack") exportClassroomPack(); /* A6：课堂数据包导出 */
       else if(a === "send"){
         var input = byId("cfDanmakuText");
         if(input && input.value.trim()){ shoot(input.value.trim()); input.value = ""; input.focus(); }
@@ -1069,6 +1088,8 @@
       '<button type="button" class="cf-btn ghost" data-cf-modal="rebind">换本地目录</button>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="reload">从仓库载入</button>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="import">重新导入</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="pick">随机点名</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="exportPack">导出课堂数据包</button>' +
       '<button type="button" class="cf-btn danger" data-cf-modal="clear">清空名单</button>';
     var m = openModal("全班名单 · 考勤标记", body, foot);
     updateRepoState();
@@ -1257,6 +1278,222 @@
     return -1;
   }
 
+  /* ===========================================================
+     A5：公平考核增强（可复现随机点名 / 防重复作答 / 学情提示）
+     =========================================================== */
+
+  /* FNV-1a 32 位哈希：环境无关、结果可复算，用于「可复现」点名 */
+  function fnv1a(str){
+    var h = 0x811c9dc5;
+    for(var i = 0; i < str.length; i++){
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  /* 本地日期 YYYY-MM-DD（种子的一部分，保证「同一天同一课堂」可复现） */
+  function todayKey(){
+    var d = new Date(), p = function(n){ return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  /* 按种子做确定性洗牌（xorshift32 + Fisher–Yates）：调用顺序固定、跨环境一致 */
+  function seededOrder(seedStr, n){
+    var arr = [];
+    for(var i = 0; i < n; i++) arr.push(i);
+    var s = fnv1a(seedStr) || 1;
+    function rnd(){
+      s ^= (s << 13); s >>>= 0;
+      s ^= (s >>> 17);
+      s ^= (s << 5);  s >>>= 0;
+      return s / 4294967296;
+    }
+    for(var j = n - 1; j > 0; j--){
+      var k = Math.floor(rnd() * (j + 1));
+      var t = arr[j]; arr[j] = arr[k]; arr[k] = t;
+    }
+    return arr;
+  }
+
+  function currentRoom(){
+    var id = liveIdentity();
+    if(id && id.room) return id.room;
+    var c = cloud();
+    return (c && c.config && c.config.defaultRoom) || "ISAD";
+  }
+  function maskSid(v){
+    var t = String(v == null ? "" : v);
+    if(!t) return "";
+    if(t.length <= 4) return "****";
+    return t.slice(0, 2) + "****" + t.slice(-2);
+  }
+
+  function answeredStore(){
+    if(state.answered) return state.answered;
+    try {
+      var raw = localStorage.getItem(ANSWERED_KEY);
+      state.answered = raw ? JSON.parse(raw) : {};
+    } catch(e){ state.answered = {}; }
+    if(!state.answered || typeof state.answered !== "object") state.answered = {};
+    return state.answered;
+  }
+  function answeredOf(room){
+    var all = answeredStore();
+    if(!all[room] || typeof all[room] !== "object") all[room] = {};
+    return all[room];
+  }
+  function isAnswered(qid){
+    return answeredOf(currentRoom())[String(qid)] !== undefined;
+  }
+  function markAnswered(qid, choice){
+    answeredOf(currentRoom())[String(qid)] = parseInt(choice, 10);
+    try { localStorage.setItem(ANSWERED_KEY, JSON.stringify(state.answered)); } catch(e){}
+  }
+
+  /* 学情提示：纯函数，便于测试 */
+  function buildInsight(counts, valid, ansIdx, invalid){
+    var out = [];
+    if(!valid){
+      out.push("暂无可统计的有效作答。");
+      return out;
+    }
+    if(ansIdx >= 0){
+      var rate = counts[ansIdx] * 100 / valid;
+      if(rate < 50) out.push("正确率 " + rate.toFixed(1) + "%（<50%），建议重讲本题或换一个例子。");
+      else if(rate >= 80) out.push("正确率 " + rate.toFixed(1) + "%（≥80%），多数同学已掌握，可进入下一题。");
+      var mi = -1, mc = -1;
+      for(var i = 0; i < counts.length; i++){
+        if(i !== ansIdx && counts[i] > mc){ mc = counts[i]; mi = i; }
+      }
+      if(mi >= 0 && mc >= 2 && mc >= valid * 0.3){
+        out.push("最多人错选 " + (("ABCD"[mi]) || mi) + "（" + mc + " 人，占 " + (mc * 100 / valid).toFixed(1) + "%），建议针对性讲解该选项。");
+      }
+    } else {
+      out.push("该题未设置正确答案，仅统计选项分布。");
+    }
+    if(invalid) out.push("有 " + invalid + " 份无效选项，未计入正确率分母。");
+    return out;
+  }
+
+  /* 随机点名：同一课堂、同一天、同一轮次 -> 结果可复算；一轮内不重复 */
+  function randomPick(){
+    var list = state.roster.学生;
+    if(!list.length){ toast("名单为空，请先导入名单", "warn"); return; }
+    var room = currentRoom();
+    var day = todayKey();
+    var seed = room + "|" + day;
+    var n = list.length;
+    var k = state.pickRound || 0;
+    var order = seededOrder(seed, n);
+    var idx = order[k % n];
+    state.pickRound = k + 1;
+    var s = list[idx];
+
+    var body =
+      '<div class="cf-pick-name">' + esc(s.姓名) + "</div>" +
+      '<p class="cf-sub" style="text-align:center">学号 ' + esc(maskSid(s.学号)) +
+        " · 第 " + ((k % n) + 1) + " / " + n + " 位 · 轮内序号 k=" + k + "</p>" +
+      '<p class="cf-sub">种子 <code>' + esc(seed) + "</code>：名单不变、课堂号与日期相同，任何人按同一算法（FNV-1a + xorshift + Fisher–Yates）都能复算出同一结果。可复算本身就是公平性的证据。</p>";
+    openModal("随机点名", body,
+      '<button type="button" class="cf-btn" data-cf-modal="pick">再点一次</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>');
+  }
+
+  /* ===========================================================
+     A6：课堂数据包导出（过程化数据入仓，加分项）
+     · 名单 / 弹幕 / 题目 / 答卷 一次导出为 JSON 文本
+     · 学号加盐哈希脱敏；含 schema 版本与字段口径
+     =========================================================== */
+  var PACK_SCHEMA = "classroom-pack.v1";
+  var SID_SALT = "ISAD-2026-classroom";
+
+  function hashSid(sid){
+    return ("00000000" + fnv1a(SID_SALT + "|" + String(sid || ""))).slice(-8);
+  }
+
+  function classroomPack(){
+    var pack = {
+      schema: PACK_SCHEMA,
+      exported_at: new Date().toISOString(),
+      room: currentRoom(),
+      privacy: "学号已用加盐哈希脱敏（hashSid = FNV-1a(SALT|学号) 后 8 位）；不含联系方式。",
+      counts: {},
+      roster: [],
+      danmaku: [],
+      questions: [],
+      answers: []
+    };
+    var roster = state.roster.学生 || [];
+    pack.roster = roster.map(function(s){
+      return {
+        序号: s.序号,
+        学号哈希: hashSid(s.学号),
+        姓名: s.姓名,
+        专业: s.专业,
+        状态: s.状态,
+        备注: s.备注
+      };
+    });
+    var c = cloud();
+    if(!c){
+      pack.exported_at = new Date().toISOString();
+      pack.counts = { roster: pack.roster.length, danmaku: 0, questions: 0, answers: 0 };
+      pack.note = "云端模块未加载，仅导出名单。";
+      return Promise.resolve(pack);
+    }
+    return Promise.all([
+      c.fetchDanmaku(0, 100).catch(function(){ return []; }),
+      c.fetchQuestions(0).catch(function(){ return []; })
+    ]).then(function(r){
+      var dm = r[0] || [], qs = r[1] || [];
+      return Promise.all(qs.map(function(q){
+        return Promise.all([
+          c.fetchAnswers(q.id).catch(function(){ return []; }),
+          (typeof c.fetchQuestionKey === "function")
+            ? c.fetchQuestionKey(q.id).catch(function(){ return null; })
+            : Promise.resolve(null)
+        ]).then(function(a){ return { q: q, answers: a[0] || [], key: a[1] }; });
+      })).then(function(all){
+        var ansN = 0;
+        pack.danmaku = dm.map(function(x){
+          return { id: x.id, content: x.content, nickname: x.nickname, visible: x.visible, created_at: x.created_at };
+        });
+        pack.questions = all.map(function(item){
+          var q = item.q;
+          var row = { id: q.id, stem: q.stem, options: q.options, published: q.published, created_at: q.created_at };
+          if(item.key && item.key.answer_index !== undefined && item.key.answer_index !== null) row.answer_index = item.key.answer_index;
+          return row;
+        });
+        pack.answers = [];
+        all.forEach(function(item){
+          (item.answers || []).forEach(function(a){
+            ansN++;
+            pack.answers.push({
+              id: a.id,
+              question_id: a.question_id,
+              student: a.display_name,
+              choice: a.choice,
+              created_at: a.created_at
+            });
+          });
+        });
+        pack.counts = { roster: pack.roster.length, danmaku: pack.danmaku.length, questions: pack.questions.length, answers: ansN };
+        return pack;
+      });
+    });
+  }
+
+  function exportClassroomPack(){
+    classroomPack().then(function(pack){
+      var name = "classroom-pack-" + todayKey() + "-" + currentRoom() + ".json";
+      var txt = JSON.stringify(pack, null, 2);
+      if(downloadText(txt, name, "application/json;charset=utf-8")){
+        toast("已导出课堂数据包：" + name + "（" + pack.counts.roster + " 人 / " + pack.counts.answers + " 份答卷）");
+      }
+    }).catch(function(e){ toast("导出失败：" + ((e && e.message) || e), "warn"); });
+  }
+
   function showStats(qid){
     ensurePreviewStyles();
     var idStr = String(qid);
@@ -1303,18 +1540,21 @@
     });
 
     var total = rows.length;
+    var valid = total - invalid;                 /* 正确率分母只算有效作答（见 04 §4.4 口径） */
     var ansIdx = correctIndexOf(q);
     var correctN = ansIdx >= 0 ? (counts[ansIdx] || 0) : -1;
-    var rate = (ansIdx >= 0 && total) ? (correctN * 100 / total) : 0;
+    var rate = (ansIdx >= 0 && valid) ? (correctN * 100 / valid) : 0;
 
     state.lastStats = {qid:String(qid), q:q, rows:rows};
+
+    var insight = buildInsight(counts, valid, ansIdx, invalid);
 
     var head =
       '<div class="cf-stats-head"><b>#' + esc(qid) + "</b> " + esc((q && q.stem) || "（题目信息未取到，仅显示作答）") + "</div>" +
       '<p class="cf-sub">共 <b>' + total + "</b> 份作答" +
-        (invalid ? " · 无效选项 " + invalid + " 份" : "") +
+        (invalid ? "（其中无效选项 " + invalid + " 份）" : "") +
         (ansIdx >= 0
-          ? ' · 正确率 <b>' + rate.toFixed(1) + '%</b>（正确答案 ' + "ABCD"[ansIdx] + "，" + correctN + " 人答对）"
+          ? ' · 有效作答 ' + valid + ' 份 · 正确率 <b>' + rate.toFixed(1) + '%</b>（正确答案 ' + "ABCD"[ansIdx] + "，" + correctN + " 人答对）"
           : " · 正确率：该题未设置正确答案") +
       "</p>";
 
@@ -1347,7 +1587,10 @@
     }).join("");
 
     var body = head + bars +
-      (ansIdx >= 0 ? '<p class="cf-ansline">答对 <b>' + correctN + "</b> / " + total + " 人，正确率 <b>" + rate.toFixed(1) + "%</b></p>" : "") +
+      (ansIdx >= 0 ? '<p class="cf-ansline">答对 <b>' + correctN + "</b> / " + valid + " 份有效作答，正确率 <b>" + rate.toFixed(1) + "%</b></p>" : "") +
+      (insight.length
+        ? '<div class="cf-insight"><b>学情提示</b><ul>' + insight.map(function(s){ return "<li>" + esc(s) + "</li>"; }).join("") + "</ul></div>"
+        : "") +
       '<h4 class="cf-h4">作答明细（最近 20 条）</h4><div class="cf-live-list">' + detail + "</div>";
 
     openModal("答题统计",
@@ -1420,26 +1663,36 @@
     var text = f.value.trim();
     cloud().sendDanmaku(text).then(function(){ f.value = ""; shoot(text); f.focus(); }).catch(function(err){ toast(err.message, "warn"); });
   }
+  /* A5：作答后锁定该题（已答过的题不再可点），并给出明确提示 */
+  function paintQuestion(box, q){
+    if(!box || !q) return;
+    var opts = parseOptions(q.options);
+    var done = isAnswered(q.id);
+    var picked = done ? answeredOf(currentRoom())[String(q.id)] : -1;
+    box.innerHTML = '<div class="cf-q-stem">#' + q.id + " " + esc(q.stem) + "</div>" +
+      opts.map(function(o, i){
+        return '<button type="button" class="cf-q-opt' + (i === picked ? " picked" : "") + '"' +
+          (done ? " disabled" : "") + ' data-answer="' + q.id + ":" + i + '">' + "ABCD"[i] + ". " + esc(o) + "</button>";
+      }).join("") +
+      (done ? '<p class="cf-sub cf-answered-tip">本题已作答（' + (("ABCD"[picked]) || "—") + "），不可重复提交。</p>" : "");
+  }
   function showIncomingQuestion(q){
     var box = byId("cfLiveQuestion");
     if(!box) return;
     if(state.live.currentQ === q.id) return;
     state.live.currentQ = q.id;
-    var opts = parseOptions(q.options);
-    box.innerHTML = '<div class="cf-q-stem">#' + q.id + " " + esc(q.stem) + "</div>" +
-      opts.map(function(o, i){
-        return '<button type="button" class="cf-q-opt" data-answer="' + q.id + ":" + i + '">' + "ABCD"[i] + ". " + esc(o) + "</button>";
-      }).join("");
+    paintQuestion(box, q);
     var mb = state.modal && state.modal.querySelector(".cf-modal-body");
     if(!mb) return;
     mb.onclick = function(e){
       var b = e.target.closest ? e.target.closest("[data-answer]") : null;
       if(!b) return;
       var parts = b.getAttribute("data-answer").split(":");
+      if(isAnswered(parts[0])){ toast("本题已作答，不可重复提交", "warn"); return; }
       cloud().submitAnswer(parts[0], parts[1]).then(function(){
+        markAnswered(parts[0], parts[1]);
         toast("已提交答案 " + "ABCD"[parseInt(parts[1], 10)]);
-        Array.prototype.forEach.call(box.querySelectorAll(".cf-q-opt"), function(x){ x.classList.remove("picked"); });
-        b.classList.add("picked");
+        paintQuestion(box, q);       /* 锁定并回显所选 */
       }).catch(function(err){ toast(err.message, "warn"); });
     };
   }
@@ -1526,6 +1779,7 @@
 
   /* ---------------- 启动 ---------------- */
   document.addEventListener("DOMContentLoaded", function(){
+    ensurePreviewStyles();   /* 让无障碍/学情提示样式在首屏即生效 */
     var local = loadLocal();
     if(local) state.roster = local;
     else loadFromRepo(true).catch(function(){});
@@ -1543,6 +1797,16 @@
     getRoster: function(){ return state.roster; },
     isSidValid: isSidValid,
     analyzeRows: analyzeRows,
-    correctIndexOf: correctIndexOf
+    correctIndexOf: correctIndexOf,
+    /* A5 可测纯函数 */
+    fnv1a: fnv1a,
+    todayKey: todayKey,
+    seededOrder: seededOrder,
+    buildInsight: buildInsight,
+    isAnswered: isAnswered,
+    markAnswered: markAnswered,
+    /* A6 数据入仓 */
+    hashSid: hashSid,
+    classroomPack: classroomPack
   };
 })();

@@ -1,0 +1,54 @@
+{
+  "schema": "classroom-pack.v1",
+  "exported_at": "2026-12-18T10:05:00.000Z",
+  "room": "ISAD",
+  "note": "演示数据（demo）：由本地 mock 生成，用于展示字段口径与脱敏方式；学号与姓名均为虚构。",
+  "privacy": "学号已用加盐哈希脱敏（hashSid = FNV-1a(SALT|学号) 后 8 位）；不含联系方式。",
+  "counts": {
+    "roster": 5,
+    "danmaku": 4,
+    "questions": 2,
+    "answers": 8
+  },
+  "roster": [
+    { "序号": 1, "学号哈希": "33443678", "姓名": "张三", "专业": "信息资源管理", "状态": "正常", "备注": "" },
+    { "序号": 2, "学号哈希": "16666059", "姓名": "李四", "专业": "图书馆学", "状态": "正常", "备注": "" },
+    { "序号": 3, "学号哈希": "99888440", "姓名": "王五", "专业": "档案学", "状态": "请假", "备注": "已报备" },
+    { "序号": 4, "学号哈希": "17331773", "姓名": "赵六", "专业": "信息资源管理", "状态": "正常", "备注": "" },
+    { "序号": 5, "学号哈希": "00554154", "姓名": "钱七", "专业": "图书馆学", "状态": "正常", "备注": "" }
+  ],
+  "danmaku": [
+    { "id": 1, "content": "需求分析的核心产出是需求规格说明书吧", "nickname": "张三", "visible": true, "created_at": "2026-12-18T01:01:12.000Z" },
+    { "id": 2, "content": "这题我选 B", "nickname": "李四", "visible": true, "created_at": "2026-12-18T01:01:40.000Z" },
+    { "id": 3, "content": "500 行是不是有点多", "nickname": "王五", "visible": true, "created_at": "2026-12-18T01:02:05.000Z" },
+    { "id": 4, "content": "已提交", "nickname": "赵六", "visible": true, "created_at": "2026-12-18T01:02:31.000Z" }
+  ],
+  "questions": [
+    {
+      "id": 17,
+      "stem": "需求分析阶段的核心产出是什么？",
+      "options": "[\"需求规格说明书\",\"项目计划\",\"测试报告\",\"用户手册\"]",
+      "answer_index": 0,
+      "published": true,
+      "created_at": "2026-12-18T01:00:00.000Z"
+    },
+    {
+      "id": 18,
+      "stem": "下列哪一条是可度量的非功能需求？",
+      "options": "[\"系统要快\",\"500 行名单解析 ≤1 秒\",\"界面好看\",\"尽量稳定\"]",
+      "answer_index": 1,
+      "published": true,
+      "created_at": "2026-12-18T01:03:00.000Z"
+    }
+  ],
+  "answers": [
+    { "id": 101, "question_id": 17, "student": "张三", "choice": 0, "created_at": "2026-12-18T01:01:30.000Z" },
+    { "id": 102, "question_id": 17, "student": "李四", "choice": 1, "created_at": "2026-12-18T01:01:50.000Z" },
+    { "id": 103, "question_id": 17, "student": "王五", "choice": 0, "created_at": "2026-12-18T01:02:10.000Z" },
+    { "id": 104, "question_id": 17, "student": "赵六", "choice": 0, "created_at": "2026-12-18T01:02:40.000Z" },
+    { "id": 105, "question_id": 18, "student": "张三", "choice": 1, "created_at": "2026-12-18T01:03:20.000Z" },
+    { "id": 106, "question_id": 18, "student": "李四", "choice": 0, "created_at": "2026-12-18T01:03:35.000Z" },
+    { "id": 107, "question_id": 18, "student": "王五", "choice": 1, "created_at": "2026-12-18T01:03:50.000Z" },
+    { "id": 108, "question_id": 18, "student": "赵六", "choice": 2, "created_at": "2026-12-18T01:04:05.000Z" }
+  ]
+}

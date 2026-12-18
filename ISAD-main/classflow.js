@@ -740,6 +740,7 @@
       else if(a === "rebind") saveToRepo(true);  /* 本地目录备用路径 */
       else if(a === "exportCsv") exportStatsCsv();  /* A4：答题统计导出 */
       else if(a === "pick") randomPick();             /* A5：可复现随机点名 */
+      else if(a === "exportPack") exportClassroomPack(); /* A6：课堂数据包导出 */
       else if(a === "send"){
         var input = byId("cfDanmakuText");
         if(input && input.value.trim()){ shoot(input.value.trim()); input.value = ""; input.focus(); }
@@ -1088,6 +1089,7 @@
       '<button type="button" class="cf-btn ghost" data-cf-modal="reload">从仓库载入</button>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="import">重新导入</button>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="pick">随机点名</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="exportPack">导出课堂数据包</button>' +
       '<button type="button" class="cf-btn danger" data-cf-modal="clear">清空名单</button>';
     var m = openModal("全班名单 · 考勤标记", body, foot);
     updateRepoState();
@@ -1396,6 +1398,100 @@
     openModal("随机点名", body,
       '<button type="button" class="cf-btn" data-cf-modal="pick">再点一次</button>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>');
+  }
+
+  /* ===========================================================
+     A6：课堂数据包导出（过程化数据入仓，加分项）
+     · 名单 / 弹幕 / 题目 / 答卷 一次导出为 JSON 文本
+     · 学号加盐哈希脱敏；含 schema 版本与字段口径
+     =========================================================== */
+  var PACK_SCHEMA = "classroom-pack.v1";
+  var SID_SALT = "ISAD-2026-classroom";
+
+  function hashSid(sid){
+    return ("00000000" + fnv1a(SID_SALT + "|" + String(sid || ""))).slice(-8);
+  }
+
+  function classroomPack(){
+    var pack = {
+      schema: PACK_SCHEMA,
+      exported_at: new Date().toISOString(),
+      room: currentRoom(),
+      privacy: "学号已用加盐哈希脱敏（hashSid = FNV-1a(SALT|学号) 后 8 位）；不含联系方式。",
+      counts: {},
+      roster: [],
+      danmaku: [],
+      questions: [],
+      answers: []
+    };
+    var roster = state.roster.学生 || [];
+    pack.roster = roster.map(function(s){
+      return {
+        序号: s.序号,
+        学号哈希: hashSid(s.学号),
+        姓名: s.姓名,
+        专业: s.专业,
+        状态: s.状态,
+        备注: s.备注
+      };
+    });
+    var c = cloud();
+    if(!c){
+      pack.exported_at = new Date().toISOString();
+      pack.counts = { roster: pack.roster.length, danmaku: 0, questions: 0, answers: 0 };
+      pack.note = "云端模块未加载，仅导出名单。";
+      return Promise.resolve(pack);
+    }
+    return Promise.all([
+      c.fetchDanmaku(0, 100).catch(function(){ return []; }),
+      c.fetchQuestions(0).catch(function(){ return []; })
+    ]).then(function(r){
+      var dm = r[0] || [], qs = r[1] || [];
+      return Promise.all(qs.map(function(q){
+        return Promise.all([
+          c.fetchAnswers(q.id).catch(function(){ return []; }),
+          (typeof c.fetchQuestionKey === "function")
+            ? c.fetchQuestionKey(q.id).catch(function(){ return null; })
+            : Promise.resolve(null)
+        ]).then(function(a){ return { q: q, answers: a[0] || [], key: a[1] }; });
+      })).then(function(all){
+        var ansN = 0;
+        pack.danmaku = dm.map(function(x){
+          return { id: x.id, content: x.content, nickname: x.nickname, visible: x.visible, created_at: x.created_at };
+        });
+        pack.questions = all.map(function(item){
+          var q = item.q;
+          var row = { id: q.id, stem: q.stem, options: q.options, published: q.published, created_at: q.created_at };
+          if(item.key && item.key.answer_index !== undefined && item.key.answer_index !== null) row.answer_index = item.key.answer_index;
+          return row;
+        });
+        pack.answers = [];
+        all.forEach(function(item){
+          (item.answers || []).forEach(function(a){
+            ansN++;
+            pack.answers.push({
+              id: a.id,
+              question_id: a.question_id,
+              student: a.display_name,
+              choice: a.choice,
+              created_at: a.created_at
+            });
+          });
+        });
+        pack.counts = { roster: pack.roster.length, danmaku: pack.danmaku.length, questions: pack.questions.length, answers: ansN };
+        return pack;
+      });
+    });
+  }
+
+  function exportClassroomPack(){
+    classroomPack().then(function(pack){
+      var name = "classroom-pack-" + todayKey() + "-" + currentRoom() + ".json";
+      var txt = JSON.stringify(pack, null, 2);
+      if(downloadText(txt, name, "application/json;charset=utf-8")){
+        toast("已导出课堂数据包：" + name + "（" + pack.counts.roster + " 人 / " + pack.counts.answers + " 份答卷）");
+      }
+    }).catch(function(e){ toast("导出失败：" + ((e && e.message) || e), "warn"); });
   }
 
   function showStats(qid){
@@ -1708,6 +1804,9 @@
     seededOrder: seededOrder,
     buildInsight: buildInsight,
     isAnswered: isAnswered,
-    markAnswered: markAnswered
+    markAnswered: markAnswered,
+    /* A6 数据入仓 */
+    hashSid: hashSid,
+    classroomPack: classroomPack
   };
 })();

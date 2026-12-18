@@ -28,7 +28,14 @@ const sandbox = {
   TextEncoder: global.TextEncoder,
   btoa: (s) => Buffer.from(s, "binary").toString("base64"),
   fetch: () => Promise.reject(new Error("测试环境不发起网络请求")),
-  localStorage: { getItem(){ return null; }, setItem(){}, removeItem(){} },
+  localStorage: (function(){
+    var m = {};
+    return {
+      getItem(k){ return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+      setItem(k, v){ m[k] = String(v); },
+      removeItem(k){ delete m[k]; }
+    };
+  })(),
   sessionStorage: { getItem(){ return null; }, setItem(){}, removeItem(){} },
   document: {
     addEventListener(){},
@@ -103,6 +110,37 @@ check("answer_index 字符串数字", CF.correctIndexOf({ answer_index: "1" }) =
 check("answer 字母 B", CF.correctIndexOf({ answer: "B" }) === 1);
 check("正确字段缺失返回 -1", CF.correctIndexOf({}) === -1);
 check("题目为空返回 -1", CF.correctIndexOf(null) === -1);
+
+console.log("\n== T5 可复现随机点名 ==");
+const ord1 = CF.seededOrder("ISAD|2026-12-18", 5);
+const ord2 = CF.seededOrder("ISAD|2026-12-18", 5);
+const ord3 = CF.seededOrder("ISAD|2026-12-19", 5);
+check("同种子两次结果一致", JSON.stringify(ord1) === JSON.stringify(ord2), JSON.stringify(ord1));
+check("结果是 0..n-1 的排列", JSON.stringify(ord1.slice().sort((a, b) => a - b)) === JSON.stringify([0, 1, 2, 3, 4]), JSON.stringify(ord1));
+check("换日期结果会变", JSON.stringify(ord1) !== JSON.stringify(ord3), JSON.stringify(ord1) + " vs " + JSON.stringify(ord3));
+check("n=1 时返回 [0]", JSON.stringify(CF.seededOrder("x", 1)) === "[0]");
+
+console.log("\n== T6 学情提示 ==");
+check("正确率<50 提示重讲", CF.buildInsight([1, 4, 0, 0], 5, 0, 0).join("|").includes("建议重讲"));
+check("正确率>=80 提示可进入下一题", CF.buildInsight([9, 0, 1, 0], 10, 0, 0).join("|").includes("可进入下一题"));
+check("最多人错选被识别为 B", CF.buildInsight([1, 4, 0, 0], 5, 0, 0).join("|").includes("最多人错选 B"));
+check("无有效作答时给提示", CF.buildInsight([0, 0, 0, 0], 0, 0, 0).join("|").includes("暂无可统计"));
+check("未设答案时只报分布", CF.buildInsight([1, 2, 0, 0], 3, -1, 0).join("|").includes("未设置正确答案"));
+
+console.log("\n== T7 防重复作答 ==");
+CF.markAnswered(17, 1);
+check("标记后可查到已答", CF.isAnswered(17) === true);
+check("未答的题返回 false", CF.isAnswered(18) === false);
+check("已答题写入本地记录", String(sandbox.localStorage.getItem("isad_classflow_answered_v1")).includes('"17":1'), sandbox.localStorage.getItem("isad_classflow_answered_v1"));
+
+console.log("\n== T8 数据入仓脱敏 ==");
+const h1 = CF.hashSid("2503408001");
+const h2 = CF.hashSid("2503408001");
+const h3 = CF.hashSid("2503408002");
+check("同一学号哈希一致", h1 === h2, h1);
+check("不同学号哈希不同", h1 !== h3, h1 + " vs " + h3);
+check("哈希为 8 位十六进制", /^[0-9a-f]{8}$/.test(h1), h1);
+check("哈希中不含原学号", !String(h1).includes("2503408001"), h1);
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);
